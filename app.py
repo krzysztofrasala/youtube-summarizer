@@ -1,9 +1,22 @@
+import os
 import html
 import streamlit as st
 from datetime import datetime
 from dotenv import load_dotenv
 from src.extractor import extract_video_id, get_transcript_with_timestamps, get_video_metadata
-from src.summarizer import generate_summary, chat_with_video, compare_videos
+from src import ollama_client
+from src.summarizer import (
+    GEMINI,
+    DETAIL_EXHAUSTIVE,
+    DETAIL_STANDARD,
+    LANGUAGE_AUTO,
+    LANGUAGE_EN,
+    LANGUAGE_PL,
+    chat_with_video,
+    compare_videos,
+    generate_summary,
+    ollama_model_id,
+)
 
 load_dotenv()
 
@@ -99,6 +112,18 @@ def _truncate(text: str, max_len: int) -> str:
     return text if len(text) <= max_len else text[: max_len - 1] + "…"
 
 
+_DETAIL_LABELS = {
+    DETAIL_STANDARD: "Detailed",
+    DETAIL_EXHAUSTIVE: "Exhaustive (much longer, slower — notes every few minutes)",
+}
+
+_LANGUAGE_LABELS = {
+    LANGUAGE_AUTO: "Auto (Polish stays Polish, other → English)",
+    LANGUAGE_EN: "English",
+    LANGUAGE_PL: "Polski",
+}
+
+
 def run_web_app():
     st.set_page_config(
         page_title="YouTube Summarizer",
@@ -113,8 +138,30 @@ def run_web_app():
     if "current_summary" not in st.session_state:
         st.session_state.current_summary = None
 
-    # ── Sidebar: history ──────────────────────────────────────────────────────
+    # ── Sidebar: model + history ──────────────────────────────────────────────
     with st.sidebar:
+        st.markdown("## Model")
+        local_models = ollama_client.list_models()
+        model_options = [GEMINI] + [ollama_model_id(m) for m in local_models]
+        if not os.getenv("GOOGLE_API_KEY") and local_models:
+            default_index = 1  # no Gemini key: start on the first local model
+        else:
+            default_index = 0
+        if "gpt-oss:20b" in local_models and not os.getenv("GOOGLE_API_KEY"):
+            default_index = model_options.index(ollama_model_id("gpt-oss:20b"))
+        model = st.selectbox(
+            "Model",
+            options=model_options,
+            index=default_index,
+            format_func=lambda m: "Gemini 2.5 Flash (cloud)" if m == GEMINI else f"Ollama · {m[len('ollama:'):]} (local)",
+            label_visibility="collapsed",
+        )
+        if not local_models:
+            st.caption("Ollama not detected — start it to use local models.")
+        elif model != GEMINI:
+            st.caption("Local models are slower and always summarize chunk by chunk.")
+        st.divider()
+
         st.markdown("## History")
         if not st.session_state.history:
             st.info("No videos summarized yet.")
@@ -151,12 +198,27 @@ def run_web_app():
             placeholder="https://www.youtube.com/watch?v=...",
             label_visibility="collapsed",
         )
+        language = st.radio(
+            "Output language",
+            options=[LANGUAGE_AUTO, LANGUAGE_EN, LANGUAGE_PL],
+            format_func=_LANGUAGE_LABELS.get,
+            horizontal=True,
+            key="lang_summary",
+        )
+        detail = st.radio(
+            "Level of detail",
+            options=[DETAIL_STANDARD, DETAIL_EXHAUSTIVE],
+            format_func=_DETAIL_LABELS.get,
+            horizontal=True,
+            key="detail_summary",
+        )
         submitted = st.button("Generate Summary", type="primary", use_container_width=True)
 
         if submitted:
             if not video_url.strip():
                 st.error("Please enter a YouTube URL before clicking Generate.")
             else:
+                failure = None
                 with st.status("Analyzing video…", expanded=True) as status:
                     try:
                         st.write("Extracting video ID…")
@@ -168,8 +230,8 @@ def run_web_app():
                         st.write("Downloading transcript…")
                         transcript = get_transcript_with_timestamps(video_id)
 
-                        st.write("Generating AI summary with Gemini…")
-                        summary = generate_summary(transcript)
+                        st.write("Generating AI summary…")
+                        summary = generate_summary(transcript, language, detail, model)
 
                         entry = {
                             "video_id": video_id,
@@ -187,8 +249,10 @@ def run_web_app():
                         status.update(label="Summary ready!", state="complete")
 
                     except Exception as error:
-                        status.update(label="Something went wrong", state="error")
-                        st.error(str(error))
+                        status.update(label="Something went wrong", state="error", expanded=False)
+                        failure = str(error)
+                if failure:
+                    st.error(failure)
 
         # ── Display current summary ───────────────────────────────────────────
         if st.session_state.current_summary:
@@ -234,7 +298,7 @@ def run_web_app():
                     st.markdown(prompt)
                 with st.chat_message("assistant"):
                     with st.spinner("Thinking…"):
-                        answer = chat_with_video(current["transcript"], current["chat"])
+                        answer = chat_with_video(current["transcript"], current["chat"], model)
                     st.markdown(answer)
                 current["chat"].append({"role": "assistant", "content": answer})
 
@@ -251,6 +315,13 @@ def run_web_app():
             height=140,
             label_visibility="collapsed",
         )
+        compare_language = st.radio(
+            "Output language",
+            options=[LANGUAGE_AUTO, LANGUAGE_EN, LANGUAGE_PL],
+            format_func=_LANGUAGE_LABELS.get,
+            horizontal=True,
+            key="lang_compare",
+        )
         compare_btn = st.button("Compare Videos", type="primary", use_container_width=True)
 
         if compare_btn:
@@ -260,6 +331,7 @@ def run_web_app():
             elif len(urls) > 5:
                 st.error("Maximum 5 videos at a time.")
             else:
+                failure = None
                 with st.status(f"Analyzing {len(urls)} videos…", expanded=True) as status:
                     try:
                         videos = []
@@ -275,14 +347,16 @@ def run_web_app():
                                 "transcript": transcript,
                             })
 
-                        st.write("Generating comparative report with Gemini…")
-                        report = compare_videos(videos)
+                        st.write("Generating comparative report…")
+                        report = compare_videos(videos, compare_language, model)
                         st.session_state.comparison = {"videos": videos, "report": report}
                         status.update(label="Comparison ready!", state="complete")
 
                     except Exception as error:
-                        status.update(label="Something went wrong", state="error")
-                        st.error(str(error))
+                        status.update(label="Something went wrong", state="error", expanded=False)
+                        failure = str(error)
+                if failure:
+                    st.error(failure)
 
         if st.session_state.get("comparison"):
             comp = st.session_state.comparison
