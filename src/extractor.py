@@ -1,9 +1,10 @@
 import re
 import requests
-from youtube_transcript_api import YouTubeTranscriptApi
+from youtube_transcript_api import NoTranscriptFound, YouTubeTranscriptApi
 
 # YouTube video IDs are 11 characters: letters, digits, hyphens, underscores
 _VIDEO_ID_RE = re.compile(r'^[A-Za-z0-9_-]{11}$')
+_PREFERRED_LANGUAGES = ["pl", "en"]
 
 
 def extract_video_id(url: str) -> str:
@@ -62,15 +63,24 @@ def _format_timestamp(total_seconds: int) -> str:
 def get_transcript_with_timestamps(video_id: str) -> str:
     """Downloads the video transcript and formats each line as '[MM:SS]' or '[H:MM:SS]' text.
 
-    Tries Polish first, then falls back to English.
+    Prefers Polish, then English; if neither exists, falls back to any available
+    transcript (manual captions before auto-generated ones).
     Raises RuntimeError if no transcript is available.
     """
     try:
-        transcript = YouTubeTranscriptApi().fetch(video_id, languages=["pl", "en"])
-        lines = []
-        for entry in transcript:
-            timestamp = _format_timestamp(int(entry.start))
-            lines.append(f"{timestamp} {entry.text}")
+        api = YouTubeTranscriptApi()
+        transcript_list = api.list(video_id)
+        try:
+            chosen = transcript_list.find_transcript(_PREFERRED_LANGUAGES)
+        except NoTranscriptFound:
+            available = sorted(transcript_list, key=lambda t: t.is_generated)
+            if not available:
+                raise
+            chosen = available[0]
+        lines = [
+            f"{_format_timestamp(int(entry.start))} {entry.text}"
+            for entry in chosen.fetch()
+        ]
         return "\n".join(lines)
     except Exception as exc:
         raise RuntimeError(f"Could not retrieve YouTube transcript: {exc}") from exc

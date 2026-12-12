@@ -1,4 +1,5 @@
 import argparse
+import sys
 from dotenv import load_dotenv
 from src.extractor import extract_video_id, get_video_metadata, get_transcript_with_timestamps
 from src.summarizer import generate_summary
@@ -35,7 +36,8 @@ def main():
         print(summary)
 
     except Exception as exc:
-        print(f"Error: {exc}")
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

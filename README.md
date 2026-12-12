@@ -83,6 +83,15 @@ The summary is printed to stdout. Both standard (`?v=`) and short (`youtu.be/`) 
 
 ---
 
+### Tests
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
+
+---
+
 ## Project structure
 
 ```
@@ -93,6 +102,7 @@ youtube-summarizer/
 │   ├── __init__.py
 │   ├── extractor.py    # Video ID parsing, metadata fetch, transcript download
 │   └── summarizer.py   # Gemini API call and prompt
+├── tests/              # pytest suite
 ├── .env.example        # Template — copy to .env and add your API key
 └── requirements.txt
 ```
@@ -103,4 +113,4 @@ youtube-summarizer/
 
 - Python 3.10+
 - A Google Gemini API key (free tier is sufficient for personal use)
-- The video must have captions available (auto-generated or manual)
+- The video must have captions available (auto-generated or manual); Polish and English are preferred, any other language is used as a fallback

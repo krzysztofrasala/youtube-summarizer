@@ -1,8 +1,11 @@
 import os
 from functools import lru_cache
 from google import genai
+from google.genai import types
 
 _MODEL = "gemini-2.5-flash"
+# ~1M-token context; keep a safety margin (roughly 4 chars per token)
+_MAX_TRANSCRIPT_CHARS = 2_500_000
 
 _PROMPT_TEMPLATE = """\
 You are an expert content analyst specializing in YouTube video summaries.
@@ -94,30 +97,38 @@ def chat_with_video(transcript_text: str, history: list[dict]) -> str:
 
     history: list of {"role": "user"|"assistant", "content": str} dicts,
              with the most recent user message last.
+
+    The transcript is sent as the system instruction, so every request shares an
+    identical prefix (which lets Gemini's implicit caching reuse it). Extremely
+    long transcripts are truncated to stay within the context window.
     """
     client = _get_client()
 
-    # Prime the conversation with transcript context as a synthetic first exchange
+    if len(transcript_text) > _MAX_TRANSCRIPT_CHARS:
+        transcript_text = (
+            transcript_text[:_MAX_TRANSCRIPT_CHARS]
+            + "\n[... transcript truncated because it is too long ...]"
+        )
+
+    system_instruction = (
+        "You are a helpful assistant answering questions about a YouTube video. "
+        "Base your answers solely on the transcript below. "
+        "Reference specific timestamps when relevant. "
+        "If the answer is not in the transcript, say so clearly.\n\n"
+        f"Transcript:\n{transcript_text}"
+    )
+
     contents = [
         {
-            "role": "user",
-            "parts": [{"text": (
-                "You are a helpful assistant answering questions about a YouTube video. "
-                "Base your answers solely on the transcript below. "
-                "Reference specific timestamps when relevant. "
-                "If the answer is not in the transcript, say so clearly.\n\n"
-                f"Transcript:\n{transcript_text}"
-            )}],
-        },
-        {
-            "role": "model",
-            "parts": [{"text": "Understood. I have the full transcript and I'm ready to answer your questions about this video."}],
-        },
+            "role": "model" if msg["role"] == "assistant" else "user",
+            "parts": [{"text": msg["content"]}],
+        }
+        for msg in history
     ]
 
-    for msg in history:
-        role = "model" if msg["role"] == "assistant" else "user"
-        contents.append({"role": role, "parts": [{"text": msg["content"]}]})
-
-    response = client.models.generate_content(model=_MODEL, contents=contents)
+    response = client.models.generate_content(
+        model=_MODEL,
+        contents=contents,
+        config=types.GenerateContentConfig(system_instruction=system_instruction),
+    )
     return response.text
